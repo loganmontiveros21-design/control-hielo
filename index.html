@@ -147,6 +147,7 @@
       <button class="tab-btn" data-tab="camara">Cámara</button>
       <button class="tab-btn" data-tab="consultar">Consultar</button>
       <button class="tab-btn" data-tab="deudas">Deudas</button>
+      <button class="tab-btn" data-tab="reportes">Reportes</button>
     </nav>
 
     <main>
@@ -290,10 +291,46 @@
         </div>
       </section>
 
+      <!-- TAB REPORTES -->
+      <section id="tab-reportes" style="display:none;">
+        <div class="card">
+          <label>Desde</label>
+          <input type="date" id="r-desde" />
+          <label>Hasta</label>
+          <input type="date" id="r-hasta" />
+          <label>Cliente</label>
+          <input type="text" id="r-cliente" list="r-clientes-lista" placeholder="Todos los clientes" />
+          <datalist id="r-clientes-lista"></datalist>
+          <button class="primary" id="r-generar-btn">Generar</button>
+        </div>
+
+        <div class="card" id="r-resultado-card" style="display:none;">
+          <label>Resumen del período</label>
+          <div class="stat-grid" style="margin-bottom:10px;">
+            <div class="stat"><div class="n" id="r-total-1">-</div><div class="l">bolsas 1kg</div></div>
+            <div class="stat"><div class="n" id="r-total-3">-</div><div class="l">bolsas 3kg</div></div>
+          </div>
+          <div class="stat-grid">
+            <div class="stat"><div class="n" id="r-total-12">-</div><div class="l">bolsas 12kg</div></div>
+            <div class="stat"><div class="n" id="r-total-recaudado">-</div><div class="l">recaudado</div></div>
+          </div>
+          <div class="row" style="margin-top:10px;"><span>Cobrado en efectivo</span><span id="r-total-efectivo">-</span></div>
+          <div class="row"><span>Cobrado por transferencia</span><span id="r-total-transferencia">-</span></div>
+          <div class="row"><span>Pendiente de cobro</span><span id="r-total-pendiente">-</span></div>
+          <button class="secondary" id="r-exportar-btn">Exportar a PDF</button>
+        </div>
+
+        <div class="card" id="r-detalle-card" style="display:none;">
+          <label>Detalle</label>
+          <div id="r-detalle"></div>
+        </div>
+      </section>
+
     </main>
   </div>
 </div>
 
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
 <script type="module">
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
 import {
@@ -363,12 +400,13 @@ onAuthStateChanged(auth, async (user) => {
 
 function activarTab(tab){
   document.querySelectorAll(".tab-btn").forEach(b => b.classList.toggle("active", b.dataset.tab === tab));
-  ["cargar","camara","consultar","deudas"].forEach(t => {
+  ["cargar","camara","consultar","deudas","reportes"].forEach(t => {
     document.getElementById("tab-" + t).style.display = (t === tab) ? "block" : "none";
   });
   if (tab === "deudas") cargarDeudas();
   if (tab === "camara") { rol === "admin" ? cargarMovimientosCamara() : cargarEstadoCamara(); }
   if (tab === "consultar") { refrescarResumenDia(); cargarResumenCamara(); }
+  if (tab === "reportes") cargarListaClientes();
 }
 
 document.getElementById("s-fecha").value = new Date().toISOString().split("T")[0];
@@ -377,11 +415,13 @@ document.getElementById("cam-fecha-vista").addEventListener("change", cargarMovi
 
 function aplicarRol(){
   const tabConsultar = document.querySelector('.tab-btn[data-tab="consultar"]');
+  const tabReportes = document.querySelector('.tab-btn[data-tab="reportes"]');
   const tabCargar = document.querySelector('.tab-btn[data-tab="cargar"]');
   const camaraInput = document.getElementById("camara-input");
   const camaraView = document.getElementById("camara-view");
   if (rol === "reparto") {
     tabConsultar.style.display = "none";
+    tabReportes.style.display = "none";
     tabCargar.style.display = "block";
     camaraInput.style.display = "block";
     camaraView.style.display = "none";
@@ -393,6 +433,7 @@ function aplicarRol(){
     activarTab("cargar");
   } else {
     tabConsultar.style.display = "block";
+    tabReportes.style.display = "block";
     tabCargar.style.display = "none";
     camaraInput.style.display = "none";
     camaraView.style.display = "block";
@@ -846,6 +887,160 @@ document.getElementById("limpiar-base-btn").addEventListener("click", async () =
     msg.className = "msg error";
     msg.textContent = "No se pudo limpiar del todo. Probá de nuevo.";
   }
+});
+
+// ---------- REPORTES ----------
+let reporteItems = [];
+let reporteInfo = { desde: "", hasta: "", cliente: "" };
+
+async function cargarListaClientes(){
+  const snap = await getDocs(collection(db, "remitos"));
+  const nombres = new Set();
+  snap.forEach(d => {
+    const c = (d.data().cliente || "").trim();
+    if (c) nombres.add(c);
+  });
+  const datalist = document.getElementById("r-clientes-lista");
+  datalist.innerHTML = "";
+  [...nombres].sort().forEach(n => {
+    const opt = document.createElement("option");
+    opt.value = n;
+    datalist.appendChild(opt);
+  });
+}
+
+function parseFechaTexto(texto){
+  const [d,m,y] = texto.split("/").map(Number);
+  return new Date(y, m - 1, d);
+}
+
+document.getElementById("r-generar-btn").addEventListener("click", async () => {
+  const desdeVal = document.getElementById("r-desde").value;
+  const hastaVal = document.getElementById("r-hasta").value;
+  const clienteFiltro = document.getElementById("r-cliente").value.trim();
+
+  if (!desdeVal || !hastaVal) {
+    alert("Elegí una fecha de inicio y una de fin.");
+    return;
+  }
+
+  const desde = new Date(desdeVal + "T00:00:00");
+  const hasta = new Date(hastaVal + "T23:59:59");
+
+  const snap = await getDocs(collection(db, "remitos"));
+  const items = [];
+  snap.forEach(d => {
+    const r = d.data();
+    const fecha = parseFechaTexto(r.fechaTexto);
+    const coincideCliente = !clienteFiltro || r.cliente.toLowerCase().includes(clienteFiltro.toLowerCase());
+    if (fecha >= desde && fecha <= hasta && coincideCliente) {
+      items.push(r);
+    }
+  });
+  items.sort((a,b) => parseFechaTexto(a.fechaTexto) - parseFechaTexto(b.fechaTexto));
+
+  reporteItems = items;
+  reporteInfo = { desde: desdeVal, hasta: hastaVal, cliente: clienteFiltro };
+  mostrarReporte(items);
+});
+
+function mostrarReporte(items){
+  const resCard = document.getElementById("r-resultado-card");
+  const detCard = document.getElementById("r-detalle-card");
+  resCard.style.display = "block";
+  detCard.style.display = "block";
+
+  let b1 = 0, b3 = 0, b12 = 0, totalRecaudado = 0, efectivo = 0, transferencia = 0, pendiente = 0;
+
+  items.forEach(r => {
+    b1 += r.cantidades["1"] || 0;
+    b3 += r.cantidades["3"] || 0;
+    b12 += r.cantidades["12"] || 0;
+    totalRecaudado += r.importe || 0;
+    if (r.pago.estado === "pendiente") {
+      pendiente += r.importe || 0;
+    } else {
+      efectivo += r.pago.montoEfectivo || 0;
+      transferencia += r.pago.montoTransferencia || 0;
+    }
+  });
+
+  document.getElementById("r-total-1").textContent = b1;
+  document.getElementById("r-total-3").textContent = b3;
+  document.getElementById("r-total-12").textContent = b12;
+  document.getElementById("r-total-recaudado").textContent = "$" + totalRecaudado.toLocaleString("es-AR");
+  document.getElementById("r-total-efectivo").textContent = "$" + efectivo.toLocaleString("es-AR");
+  document.getElementById("r-total-transferencia").textContent = "$" + transferencia.toLocaleString("es-AR");
+  document.getElementById("r-total-pendiente").textContent = "$" + pendiente.toLocaleString("es-AR");
+
+  const detalle = document.getElementById("r-detalle");
+  if (items.length === 0) {
+    detalle.innerHTML = '<p class="empty">No hay remitos en ese período.</p>';
+    return;
+  }
+  detalle.innerHTML = items.map(r => {
+    const bolsas = ["1","3","12"].filter(k => r.cantidades[k] > 0)
+      .map(k => `${r.cantidades[k]}x${k}kg`).join(", ");
+    const formaTxt = r.pago.estado === "pendiente" ? "Pendiente" : (r.pago.forma === "mixto" ? "Mixto" : (r.pago.forma === "transferencia" ? "Transferencia" : "Efectivo"));
+    return `
+      <div style="padding:8px 0; border-bottom:0.5px solid var(--borde); font-size:13px;">
+        <div style="display:flex; justify-content:space-between; font-weight:600;">
+          <span>${r.cliente}</span><span>$${r.importe.toLocaleString("es-AR")}</span>
+        </div>
+        <div style="color:var(--texto-sec); font-size:12px; margin-top:2px;">${r.fechaTexto} · remito ${r.numero} · ${bolsas} · ${formaTxt}</div>
+      </div>`;
+  }).join("");
+}
+
+document.getElementById("r-exportar-btn").addEventListener("click", () => {
+  if (reporteItems.length === 0) { alert("Generá el reporte primero."); return; }
+  const { jsPDF } = window.jspdf;
+  const doc = new jsPDF();
+  let y = 20;
+
+  doc.setFontSize(16);
+  doc.text("Hielo Buth - Resumen de ventas", 14, y);
+  y += 8;
+  doc.setFontSize(10);
+  doc.text(`Período: ${reporteInfo.desde} a ${reporteInfo.hasta}`, 14, y);
+  y += 5;
+  if (reporteInfo.cliente) { doc.text(`Cliente: ${reporteInfo.cliente}`, 14, y); y += 5; }
+  y += 5;
+
+  let b1=0,b3=0,b12=0,total=0,efectivo=0,transferencia=0,pendiente=0;
+  reporteItems.forEach(r => {
+    b1 += r.cantidades["1"]||0; b3 += r.cantidades["3"]||0; b12 += r.cantidades["12"]||0;
+    total += r.importe||0;
+    if (r.pago.estado === "pendiente") pendiente += r.importe||0;
+    else { efectivo += r.pago.montoEfectivo||0; transferencia += r.pago.montoTransferencia||0; }
+  });
+
+  doc.setFontSize(11);
+  doc.text(`Bolsas 1kg: ${b1}    Bolsas 3kg: ${b3}    Bolsas 12kg: ${b12}`, 14, y); y += 6;
+  doc.text(`Total recaudado: $${total.toLocaleString("es-AR")}`, 14, y); y += 6;
+  doc.text(`Efectivo: $${efectivo.toLocaleString("es-AR")}    Transferencia: $${transferencia.toLocaleString("es-AR")}    Pendiente: $${pendiente.toLocaleString("es-AR")}`, 14, y);
+  y += 10;
+
+  doc.setFontSize(9);
+  doc.text("Fecha", 14, y); doc.text("Remito", 40, y); doc.text("Cliente", 65, y);
+  doc.text("Bolsas", 120, y); doc.text("Forma", 155, y); doc.text("Importe", 180, y);
+  y += 5;
+  doc.line(14, y-3, 196, y-3);
+
+  reporteItems.forEach(r => {
+    if (y > 280) { doc.addPage(); y = 20; }
+    const bolsas = ["1","3","12"].filter(k => r.cantidades[k] > 0).map(k => `${r.cantidades[k]}x${k}`).join(",");
+    const formaTxt = r.pago.estado === "pendiente" ? "Pend." : (r.pago.forma === "mixto" ? "Mixto" : (r.pago.forma === "transferencia" ? "Transf." : "Efvo."));
+    doc.text(r.fechaTexto, 14, y);
+    doc.text(String(r.numero), 40, y);
+    doc.text(r.cliente.substring(0,22), 65, y);
+    doc.text(bolsas, 120, y);
+    doc.text(formaTxt, 155, y);
+    doc.text("$" + r.importe.toLocaleString("es-AR"), 180, y);
+    y += 6;
+  });
+
+  doc.save(`hielo-buth-ventas-${reporteInfo.desde}_a_${reporteInfo.hasta}.pdf`);
 });
 </script>
 
